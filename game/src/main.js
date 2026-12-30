@@ -16,6 +16,7 @@ const state = {
   thrown: { you: 0, ai: 0 }, turn: 'you', phase: 'aim',
   curl: 0.8, message: 'Your stone — drag back and release',
   banner: null, counting: [], sweeping: false,
+  paused: false, showHelp: false,
 };
 let drag = null;          // { x, y } while the player pulls back
 let aiTimer = 0;
@@ -131,6 +132,72 @@ function aimFromDrag() {
   return { angle: Math.atan2(dy, dx), power: Math.min(1, pull / 300) };
 }
 
+// Weight zones a skip actually calls: guards and draws live low on the
+// meter, takeouts need the top end. The marker follows the drag power.
+const WEIGHT_ZONES = [
+  { upTo: 0.30, label: 'guard', colour: '#7fb3d5' },
+  { upTo: 0.52, label: 'draw', colour: '#58b368' },
+  { upTo: 0.75, label: 'hit & roll', colour: '#e6b93d' },
+  { upTo: 1.00, label: 'takeout', colour: '#d64541' },
+];
+
+function drawPowerMeter(power) {
+  const x = 440, y = 588, w = 400, h = 18;
+  ctx.save();
+  ctx.fillStyle = 'rgba(10, 26, 38, .78)';
+  ctx.beginPath(); ctx.roundRect(x - 12, y - 30, w + 24, h + 44, 10); ctx.fill();
+  ctx.fillStyle = '#eaf4fa'; ctx.font = '600 14px system-ui, sans-serif';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  const zone = WEIGHT_ZONES.find(z => power <= z.upTo) || WEIGHT_ZONES.at(-1);
+  ctx.fillText(`Weight ${Math.round(power * 100)}% — ${zone.label}`, x, y - 14);
+  let left = x;
+  for (const z of WEIGHT_ZONES) {
+    const segW = w * (z.upTo - (WEIGHT_ZONES[WEIGHT_ZONES.indexOf(z) - 1]?.upTo || 0));
+    ctx.fillStyle = z.colour; ctx.globalAlpha = 0.45;
+    ctx.fillRect(left, y, segW, h);
+    left += segW;
+  }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x + w * power - 2, y - 4, 4, h + 8);
+  ctx.strokeStyle = 'rgba(255,255,255,.65)'; ctx.lineWidth = 1;
+  ctx.strokeRect(x, y, w, h);
+  ctx.restore();
+}
+
+function drawOverlay() {
+  if (!state.paused && !state.showHelp) return;
+  ctx.save();
+  ctx.fillStyle = 'rgba(6, 20, 30, .72)';
+  ctx.fillRect(0, 0, 1280, 720);
+  const w = 560, h = state.showHelp ? 392 : 196;
+  const x = (1280 - w) / 2, y = (720 - h) / 2;
+  ctx.fillStyle = '#102c3f';
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 16); ctx.fill();
+  ctx.strokeStyle = 'rgba(160, 210, 240, .55)'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff'; ctx.font = '700 34px system-ui, sans-serif';
+  ctx.fillText(state.showHelp ? 'How to play' : 'Paused', 640, y + 48);
+  ctx.font = '19px system-ui, sans-serif'; ctx.fillStyle = '#d7e9f4';
+  const lines = state.showHelp ? [
+    'Drag back from the stone and release to throw.',
+    'The weight meter calls the shot: guard, draw,',
+    'hit & roll, or a full takeout.',
+    'Q / E set how much the stone curls as it slows.',
+    'Hold Space (or press the ice) to sweep it farther',
+    'and straighter. Only the team closest to the',
+    'button scores — six stones a side, four ends.',
+    '',
+    'Press H or click to close · P pauses',
+  ] : [
+    'The ice is waiting. Nothing moves while paused.',
+    '',
+    'Press P or click to resume · H for help',
+  ];
+  lines.forEach((line, i) => ctx.fillText(line, 640, y + 102 + i * 30));
+  ctx.restore();
+}
+
 function draw() {
   drawSheet(ctx);
   for (const s of state.stones) if (s.live) drawBrushTrail(ctx, s);
@@ -154,14 +221,23 @@ function draw() {
     message: state.message, curl: state.curl,
   });
   if (state.banner) drawEndBanner(ctx, state.banner.title, state.banner.lines);
+  // After the scoreboard, so the message pill never covers the meter.
+  if (drag && state.phase === 'aim' && state.turn === 'you') {
+    const pulled = aimFromDrag();
+    if (pulled) drawPowerMeter(pulled.power);
+  }
+  drawOverlay();
 }
 
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.033, (now - last) / 1000);
   last = now;
-  // Two physics substeps keep collisions honest at takeout speed.
-  update(dt / 2); update(dt / 2);
+  // Paused (or reading help) the sheet is frozen: no physics, no AI timer.
+  if (!state.paused && !state.showHelp) {
+    // Two physics substeps keep collisions honest at takeout speed.
+    update(dt / 2); update(dt / 2);
+  }
   draw();
   requestAnimationFrame(frame);
 }
@@ -174,6 +250,8 @@ function canvasPos(event) {
 }
 
 canvas.addEventListener('pointerdown', event => {
+  if (state.showHelp) { state.showHelp = false; return; }
+  if (state.paused) { state.paused = false; return; }
   if (state.banner) {
     const next = state.banner.next;
     if (next === 'match') newMatch();
@@ -195,6 +273,16 @@ canvas.addEventListener('pointerup', () => {
   }
 });
 window.addEventListener('keydown', event => {
+  if (event.key === 'p' || event.key === 'P' || event.key === 'Escape') {
+    if (state.showHelp) state.showHelp = false;
+    else { state.paused = !state.paused; state.sweeping = false; drag = null; }
+    return;
+  }
+  if (event.key === 'h' || event.key === 'H' || event.key === '?') {
+    state.showHelp = !state.showHelp; state.sweeping = false; drag = null;
+    return;
+  }
+  if (state.paused || state.showHelp) return;
   if (event.code === 'Space') { state.sweeping = true; event.preventDefault(); }
   if (event.key === 'q' || event.key === 'Q') state.curl = Math.max(-1.6, state.curl - 0.4);
   if (event.key === 'e' || event.key === 'E') state.curl = Math.min(1.6, state.curl + 0.4);
